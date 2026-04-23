@@ -85,9 +85,12 @@ if [[ -n "$COMMAND_SIGNATURE" ]]; then
     # Boundary-aware match: command must be a valid setup invocation form.
     # Requires the script path to be followed by end-of-string or any POSIX
     # whitespace ([[:space:]]), preventing concatenated forms.
-    # Accepts: "/full/path/setup-rlcr-loop.sh" args  (quoted, space-delimited)
-    #          "/full/path/setup-rlcr-loop.sh"\targs  (quoted, tab-delimited)
-    #          "/full/path/setup-rlcr-loop.sh"        (quoted, no args)
+    # Accepts: "/full/path/setup-rlcr-loop.sh" args  (double-quoted, space-delimited)
+    #          "/full/path/setup-rlcr-loop.sh"\targs  (double-quoted, tab-delimited)
+    #          "/full/path/setup-rlcr-loop.sh"        (double-quoted, no args)
+    #          '/full/path/setup-rlcr-loop.sh' args   (single-quoted, space-delimited)
+    #          '/full/path/setup-rlcr-loop.sh'\targs   (single-quoted, tab-delimited)
+    #          '/full/path/setup-rlcr-loop.sh'         (single-quoted, no args)
     #          /full/path/setup-rlcr-loop.sh args     (unquoted, space-delimited)
     #          /full/path/setup-rlcr-loop.sh\targs    (unquoted, tab-delimited)
     #          /full/path/setup-rlcr-loop.sh           (unquoted, no args)
@@ -95,6 +98,8 @@ if [[ -n "$COMMAND_SIGNATURE" ]]; then
     #          echo /full/path/setup-rlcr-loop.sh      (does not start with path)
     IS_SETUP="false"
     if [[ "$HOOK_COMMAND" == "\"${COMMAND_SIGNATURE}\"" ]] || [[ "$HOOK_COMMAND" == "\"${COMMAND_SIGNATURE}\""[[:space:]]* ]]; then
+        IS_SETUP="true"
+    elif [[ "$HOOK_COMMAND" == "'${COMMAND_SIGNATURE}'" ]] || [[ "$HOOK_COMMAND" == "'${COMMAND_SIGNATURE}'"[[:space:]]* ]]; then
         IS_SETUP="true"
     elif [[ "$HOOK_COMMAND" == "${COMMAND_SIGNATURE}" ]] || [[ "$HOOK_COMMAND" == "${COMMAND_SIGNATURE}"[[:space:]]* ]]; then
         IS_SETUP="true"

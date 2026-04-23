@@ -963,6 +963,51 @@ else
 fi
 
 # ========================================
+# Test: PostToolUse hook accepts single-quoted setup invocation
+# ========================================
+
+setup_test_dir
+init_test_git_repo "$TEST_DIR/project"
+mkdir -p "$TEST_DIR/project/.humanize/rlcr/2026-01-01_00-00-00"
+mkdir -p "$TEST_DIR/project/.humanize"
+
+cat > "$TEST_DIR/project/.humanize/rlcr/2026-01-01_00-00-00/state.md" << 'EOF'
+---
+current_round: 0
+max_iterations: 10
+session_id:
+review_started: false
+base_branch: main
+plan_tracked: false
+start_branch: main
+---
+EOF
+
+printf '%s\n%s\n' "$TEST_DIR/project/.humanize/rlcr/2026-01-01_00-00-00/state.md" "$MOCK_SETUP_PATH" > "$TEST_DIR/project/.humanize/.pending-session-id"
+
+if [[ -f "$POST_HOOK" ]]; then
+    # Single-quoted invocation (Codex/zsh may preserve shell quoting this way)
+    MOCK_JSON="{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"'${MOCK_SETUP_PATH}' plan.md --agent-teams\"},\"session_id\":\"single-quoted-session\",\"transcript_path\":\"/tmp/test\",\"cwd\":\"/tmp\",\"permission_mode\":\"default\",\"hook_event_name\":\"PostToolUse\"}"
+    echo "$MOCK_JSON" | CLAUDE_PROJECT_DIR="$TEST_DIR/project" bash "$POST_HOOK" > /dev/null 2>&1 || true
+
+    RECORDED_ID=$(grep "^session_id:" "$TEST_DIR/project/.humanize/rlcr/2026-01-01_00-00-00/state.md" | sed 's/session_id: *//')
+    if [[ "$RECORDED_ID" == "single-quoted-session" ]]; then
+        pass "PostToolUse hook accepts single-quoted setup invocation"
+    else
+        fail "PostToolUse hook accepts single-quoted setup invocation" "single-quoted-session" "$RECORDED_ID"
+    fi
+
+    if [[ ! -f "$TEST_DIR/project/.humanize/.pending-session-id" ]]; then
+        pass "signal file consumed after single-quoted invocation"
+    else
+        fail "signal file consumed after single-quoted invocation" "signal file removed" "still exists"
+    fi
+else
+    skip "PostToolUse hook accepts single-quoted setup invocation" "hook file not found"
+    skip "signal file consumed after single-quoted invocation" "hook file not found"
+fi
+
+# ========================================
 # Test: PostToolUse hook accepts tab-delimited quoted setup invocation
 # ========================================
 
