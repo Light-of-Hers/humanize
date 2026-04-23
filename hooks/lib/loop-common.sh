@@ -326,7 +326,66 @@ fi
 # Outputs the session_id to stdout, or empty string if not available
 extract_session_id() {
     local input="$1"
-    printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null || echo ""
+    local session_id=""
+
+    session_id=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null) || session_id=""
+    if [[ -n "$session_id" ]]; then
+        printf '%s' "$session_id"
+        return
+    fi
+
+    session_id=$(printf '%s' "$input" | jq -r '.conversation_id // empty' 2>/dev/null) || session_id=""
+    printf '%s' "$session_id"
+}
+
+# Detect project root directory for hook and script execution.
+# Priority:
+#  1) CLAUDE_PROJECT_DIR
+#  2) hook_input.cwd
+#  3) hook_input.workspace_roots[0]
+#  4) resolve_project_root
+detect_project_root() {
+    local hook_input="${1:-}"
+
+    if [[ -n "${CLAUDE_PROJECT_DIR:-}" ]]; then
+        printf '%s\n' "$CLAUDE_PROJECT_DIR"
+        return
+    fi
+
+    if [[ -n "$hook_input" ]] && command -v jq >/dev/null 2>&1; then
+        local cwd=""
+        cwd=$(printf '%s' "$hook_input" | jq -r '.cwd // empty' 2>/dev/null) || cwd=""
+        if [[ -n "$cwd" ]]; then
+            local git_root=""
+            git_root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || git_root=""
+            if [[ -n "$git_root" ]]; then
+                printf '%s\n' "$git_root"
+            else
+                printf '%s\n' "$cwd"
+            fi
+            return
+        fi
+
+        local workspace_root=""
+        workspace_root=$(printf '%s' "$hook_input" | jq -r '.workspace_roots[0] // empty' 2>/dev/null) || workspace_root=""
+        if [[ -n "$workspace_root" ]]; then
+            local git_root=""
+            git_root=$(git -C "$workspace_root" rev-parse --show-toplevel 2>/dev/null) || git_root=""
+            if [[ -n "$git_root" ]]; then
+                printf '%s\n' "$git_root"
+            else
+                printf '%s\n' "$workspace_root"
+            fi
+            return
+        fi
+    fi
+
+    if resolve_project_root >/dev/null 2>&1; then
+        resolve_project_root
+        return
+    fi
+
+    return 1
 }
 
 # Background-task helpers (expand_leading_tilde, extract_transcript_path,

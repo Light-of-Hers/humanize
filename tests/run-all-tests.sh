@@ -98,6 +98,7 @@ TEST_SUITES=(
     # Provider routing tests
     "test-model-router.sh"
     "test-cursor-agent-reviewer.sh"
+    "test-cursor-stop-hook.sh"
     # Skill monitor tests
     "test-skill-monitor.sh"
     # Robustness tests

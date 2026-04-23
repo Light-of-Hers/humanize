@@ -15,7 +15,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # Source shared loop functions and template loader
 source "$SCRIPT_DIR/lib/loop-common.sh"
 
-PROJECT_ROOT="$(resolve_project_root)" || exit 0
+# Read hook input (required for UserPromptSubmit hooks)
+INPUT=$(cat)
+
+PROJECT_ROOT="$(detect_project_root "$INPUT")" || exit 0
 
 # Source portable timeout wrapper for git operations
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -23,9 +26,6 @@ source "$PLUGIN_ROOT/scripts/portable-timeout.sh"
 
 # Default timeout for git operations (30 seconds)
 GIT_TIMEOUT=30
-
-# Read hook input (required for UserPromptSubmit hooks)
-INPUT=$(cat)
 
 # Extract session_id from hook input for session-aware loop filtering
 HOOK_SESSION_ID=$(extract_session_id "$INPUT")

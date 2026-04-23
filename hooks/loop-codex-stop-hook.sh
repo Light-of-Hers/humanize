@@ -43,7 +43,7 @@ HOOK_INPUT=$(cat)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$SCRIPT_DIR/lib/loop-common.sh"
 
-PROJECT_ROOT="$(resolve_project_root)" || exit 0
+PROJECT_ROOT="$(detect_project_root "$HOOK_INPUT")" || exit 0
 LOOP_BASE_DIR="$PROJECT_ROOT/.humanize/rlcr"
 
 # Source portable timeout wrapper for git operations
@@ -1872,7 +1872,7 @@ else
         echo "# Working directory: $PROJECT_ROOT"
         echo "# Timeout: $CODEX_TIMEOUT seconds"
         echo ""
-        echo "codex exec ${CODEX_EXEC_ARGS[*]} \"<prompt>\""
+        echo "codex exec ${CODEX_DISABLE_HOOKS_ARGS[*]} ${CODEX_EXEC_ARGS[*]} \"<prompt>\""
         echo ""
         echo "# Prompt content:"
         echo "$CODEX_PROMPT_CONTENT"
@@ -1881,7 +1881,7 @@ else
     echo "Codex command saved to: $CODEX_CMD_FILE" >&2
     echo "Running summary review with timeout ${CODEX_TIMEOUT}s..." >&2
 
-    printf '%s' "$CODEX_PROMPT_CONTENT" | run_with_timeout "$CODEX_TIMEOUT" codex exec "${CODEX_EXEC_ARGS[@]}" - \
+    printf '%s' "$CODEX_PROMPT_CONTENT" | run_with_timeout "$CODEX_TIMEOUT" codex exec "${CODEX_DISABLE_HOOKS_ARGS[@]}" "${CODEX_EXEC_ARGS[@]}" - \
         > "$CODEX_STDOUT_FILE" 2> "$CODEX_STDERR_FILE" || CODEX_EXIT_CODE=$?
 
     echo "Codex exit code: $CODEX_EXIT_CODE" >&2
