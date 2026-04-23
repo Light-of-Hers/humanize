@@ -21,6 +21,17 @@ source "$SCRIPT_DIR/lib/loop-common.sh"
 # ========================================
 
 HOOK_INPUT=$(cat)
+
+if ensure_jq_for_loop_hooks_or_skip "$HOOK_INPUT"; then
+    :
+else
+    deps_status=$?
+    if [[ "$deps_status" -eq 2 ]]; then
+        exit 0
+    fi
+    exit "$deps_status"
+fi
+
 TOOL_NAME=$(echo "$HOOK_INPUT" | jq -r '.tool_name // ""')
 
 if [[ "$TOOL_NAME" != "Edit" ]]; then

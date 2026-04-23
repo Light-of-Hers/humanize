@@ -164,6 +164,35 @@ is_deeply_nested() {
     return 1
 }
 
+# Check whether JSON-driven loop hooks can safely run in the current environment.
+# Return codes:
+#   0 -> jq is available, continue normal hook processing
+#   1 -> jq is missing and an active RLCR/PR loop exists; caller should fail closed
+#   2 -> jq is missing but no active loop exists; caller should skip hook logic
+ensure_jq_for_loop_hooks_or_skip() {
+    local hook_input="${1:-}"
+
+    if command -v jq >/dev/null 2>&1; then
+        return 0
+    fi
+
+    local project_root=""
+    project_root="$(detect_project_root "$hook_input")"
+
+    local active_loop_dir=""
+    active_loop_dir="$(find_active_loop "$project_root/.humanize/rlcr")"
+
+    local active_pr_loop_dir=""
+    active_pr_loop_dir="$(find_active_pr_loop "$project_root/.humanize/pr-loop")"
+
+    if [[ -z "$active_loop_dir" ]] && [[ -z "$active_pr_loop_dir" ]]; then
+        return 2
+    fi
+
+    echo "Error: jq is required for humanize hooks when an RLCR or PR loop is active. Install it (for example: 'brew install jq' or 'sudo apt-get install jq')." >&2
+    return 1
+}
+
 # ========================================
 # Library Setup
 # ========================================
@@ -187,55 +216,66 @@ $_lc_pipefail && set -o pipefail || set +o pipefail
 unset _lc_errexit _lc_nounset _lc_pipefail
 
 _LOOP_COMMON_PROJECT_ROOT="$(resolve_project_root 2>/dev/null || true)"
-# Config loading is best-effort: use || true so a config-load failure does not
-# abort sourcing before callers' dependency checks (jq, codex) are reached.
-# Stderr is NOT suppressed so malformed config warnings remain visible.
-#
-# Skip config loading when no project root is available (e.g. humanize.sh is
-# sourced from .bashrc/.zshrc in a non-repo directory like $HOME). Passing an
-# empty project_root to load_merged_config would surface a usage error on
-# stderr every time the shell starts.
-if [[ -n "$_LOOP_COMMON_PROJECT_ROOT" ]]; then
-    _LOOP_COMMON_CONFIG="$(load_merged_config "$LOOP_COMMON_PLUGIN_ROOT" "$_LOOP_COMMON_PROJECT_ROOT")" || true
+_LOOP_COMMON_HAS_JQ=false
+if command -v jq >/dev/null 2>&1; then
+    _LOOP_COMMON_HAS_JQ=true
+    # Config loading is best-effort: use || true so a config-load failure does not
+    # abort sourcing before callers' dependency checks (jq, codex) are reached.
+    # Stderr is NOT suppressed so malformed config warnings remain visible.
+    #
+    # Skip config loading when no project root is available (e.g. humanize.sh is
+    # sourced from .bashrc/.zshrc in a non-repo directory like $HOME). Passing an
+    # empty project_root to load_merged_config would surface a usage error on
+    # stderr every time the shell starts.
+    if [[ -n "$_LOOP_COMMON_PROJECT_ROOT" ]]; then
+        _LOOP_COMMON_CONFIG="$(load_merged_config "$LOOP_COMMON_PLUGIN_ROOT" "$_LOOP_COMMON_PROJECT_ROOT")" || true
+    else
+        _LOOP_COMMON_CONFIG=""
+    fi
+
+    # Load bitlesson model from merged config (controls which CLI bitlesson-select.sh uses)
+    DEFAULT_BITLESSON_MODEL="$(get_config_value "$_LOOP_COMMON_CONFIG" "bitlesson_model" 2>/dev/null || true)"
+    DEFAULT_BITLESSON_MODEL="${DEFAULT_BITLESSON_MODEL:-haiku}"
+
+    # Load codex model/effort from merged config so .humanize/config.json can set persistent
+    # defaults for all Codex-using features (RLCR, ask-codex).
+    # Precedence: pre-set by caller > config value > hardcoded fallback (gpt-5.4/high)
+    _cfg_codex_model="$(get_config_value "$_LOOP_COMMON_CONFIG" "codex_model" 2>/dev/null || true)"
+    if [[ -n "$_cfg_codex_model" && ! "$_cfg_codex_model" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+        echo "Warning: Invalid codex_model in merged config: $_cfg_codex_model" >&2
+        echo "  Ignoring configured codex_model; using caller preset or fallback" >&2
+        _cfg_codex_model=""
+    elif [[ -n "$_cfg_codex_model" && ! "$_cfg_codex_model" =~ ^(gpt-|o[0-9]) ]]; then
+        echo "Warning: Unsupported codex_model in merged config: $_cfg_codex_model" >&2
+        echo "  Must start with a Codex model prefix: gpt- or o[0-9]" >&2
+        echo "  Ignoring configured codex_model; using caller preset or fallback" >&2
+        _cfg_codex_model=""
+    fi
+    DEFAULT_CODEX_MODEL="${DEFAULT_CODEX_MODEL:-${_cfg_codex_model:-gpt-5.4}}"
+    _cfg_codex_effort="$(get_config_value "$_LOOP_COMMON_CONFIG" "codex_effort" 2>/dev/null || true)"
+    if [[ -n "$_cfg_codex_effort" && ! "$_cfg_codex_effort" =~ ^(xhigh|high|medium|low)$ ]]; then
+        echo "Warning: Invalid codex_effort in merged config: $_cfg_codex_effort" >&2
+        echo "  Must be one of: xhigh, high, medium, low" >&2
+        echo "  Ignoring configured codex_effort; using caller preset or fallback" >&2
+        _cfg_codex_effort=""
+    fi
+    DEFAULT_CODEX_EFFORT="${DEFAULT_CODEX_EFFORT:-${_cfg_codex_effort:-high}}"
+
+    # Load agent_teams from merged config (controls whether RLCR uses agent teams by default)
+    # Precedence: pre-set by caller (e.g. --agent-teams flag) > config value > hardcoded fallback (false)
+    _cfg_agent_teams="$(get_config_value "$_LOOP_COMMON_CONFIG" "agent_teams" 2>/dev/null || true)"
+    DEFAULT_AGENT_TEAMS="${DEFAULT_AGENT_TEAMS:-${_cfg_agent_teams:-false}}"
 else
     _LOOP_COMMON_CONFIG=""
+    DEFAULT_BITLESSON_MODEL="${DEFAULT_BITLESSON_MODEL:-haiku}"
+    DEFAULT_CODEX_MODEL="${DEFAULT_CODEX_MODEL:-gpt-5.4}"
+    DEFAULT_CODEX_EFFORT="${DEFAULT_CODEX_EFFORT:-high}"
+    DEFAULT_AGENT_TEAMS="${DEFAULT_AGENT_TEAMS:-false}"
 fi
 
-# Load bitlesson model from merged config (controls which CLI bitlesson-select.sh uses)
-DEFAULT_BITLESSON_MODEL="$(get_config_value "$_LOOP_COMMON_CONFIG" "bitlesson_model" 2>/dev/null || true)"
-DEFAULT_BITLESSON_MODEL="${DEFAULT_BITLESSON_MODEL:-haiku}"
-
-# Load codex model/effort from merged config so .humanize/config.json can set persistent
-# defaults for all Codex-using features (RLCR, ask-codex).
-# Precedence: pre-set by caller > config value > hardcoded fallback (gpt-5.4/high)
-_cfg_codex_model="$(get_config_value "$_LOOP_COMMON_CONFIG" "codex_model" 2>/dev/null || true)"
-if [[ -n "$_cfg_codex_model" && ! "$_cfg_codex_model" =~ ^[a-zA-Z0-9._-]+$ ]]; then
-    echo "Warning: Invalid codex_model in merged config: $_cfg_codex_model" >&2
-    echo "  Ignoring configured codex_model; using caller preset or fallback" >&2
-    _cfg_codex_model=""
-elif [[ -n "$_cfg_codex_model" && ! "$_cfg_codex_model" =~ ^(gpt-|o[0-9]) ]]; then
-    echo "Warning: Unsupported codex_model in merged config: $_cfg_codex_model" >&2
-    echo "  Must start with a Codex model prefix: gpt- or o[0-9]" >&2
-    echo "  Ignoring configured codex_model; using caller preset or fallback" >&2
-    _cfg_codex_model=""
-fi
-DEFAULT_CODEX_MODEL="${DEFAULT_CODEX_MODEL:-${_cfg_codex_model:-gpt-5.4}}"
-_cfg_codex_effort="$(get_config_value "$_LOOP_COMMON_CONFIG" "codex_effort" 2>/dev/null || true)"
-if [[ -n "$_cfg_codex_effort" && ! "$_cfg_codex_effort" =~ ^(xhigh|high|medium|low)$ ]]; then
-    echo "Warning: Invalid codex_effort in merged config: $_cfg_codex_effort" >&2
-    echo "  Must be one of: xhigh, high, medium, low" >&2
-    echo "  Ignoring configured codex_effort; using caller preset or fallback" >&2
-    _cfg_codex_effort=""
-fi
-DEFAULT_CODEX_EFFORT="${DEFAULT_CODEX_EFFORT:-${_cfg_codex_effort:-high}}"
-
-# Load agent_teams from merged config (controls whether RLCR uses agent teams by default)
-# Precedence: pre-set by caller (e.g. --agent-teams flag) > config value > hardcoded fallback (false)
-_cfg_agent_teams="$(get_config_value "$_LOOP_COMMON_CONFIG" "agent_teams" 2>/dev/null || true)"
-DEFAULT_AGENT_TEAMS="${DEFAULT_AGENT_TEAMS:-${_cfg_agent_teams:-false}}"
 unset _cfg_codex_model _cfg_codex_effort _cfg_agent_teams
 
-unset _LOOP_COMMON_PROJECT_ROOT _LOOP_COMMON_CONFIG
+unset _LOOP_COMMON_HAS_JQ _LOOP_COMMON_PROJECT_ROOT _LOOP_COMMON_CONFIG
 
 source "$LOOP_COMMON_DIR/template-loader.sh"
 
