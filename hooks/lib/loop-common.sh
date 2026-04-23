@@ -265,15 +265,49 @@ if command -v jq >/dev/null 2>&1; then
     # Precedence: pre-set by caller (e.g. --agent-teams flag) > config value > hardcoded fallback (false)
     _cfg_agent_teams="$(get_config_value "$_LOOP_COMMON_CONFIG" "agent_teams" 2>/dev/null || true)"
     DEFAULT_AGENT_TEAMS="${DEFAULT_AGENT_TEAMS:-${_cfg_agent_teams:-false}}"
+
+    # Load RLCR reviewer selection from merged config (controls which CLI performs RLCR reviews)
+    # Allowed values:
+    # - "codex" (default): codex exec + codex review
+    # - "cursor-agent": Cursor Agent CLI (`agent`) in headless mode
+    _cfg_rlcr_reviewer="$(get_config_value "$_LOOP_COMMON_CONFIG" "rlcr_reviewer" 2>/dev/null || true)"
+    if [[ -n "$_cfg_rlcr_reviewer" && "$_cfg_rlcr_reviewer" != "codex" && "$_cfg_rlcr_reviewer" != "cursor-agent" ]]; then
+        echo "Warning: Invalid rlcr_reviewer in merged config: $_cfg_rlcr_reviewer" >&2
+        echo "  Must be one of: codex, cursor-agent" >&2
+        echo "  Ignoring configured rlcr_reviewer; using caller preset or fallback" >&2
+        _cfg_rlcr_reviewer=""
+    fi
+    DEFAULT_RLCR_REVIEWER="${DEFAULT_RLCR_REVIEWER:-${_cfg_rlcr_reviewer:-codex}}"
+
+    # Cursor Agent CLI settings (only used when rlcr_reviewer=cursor-agent)
+    _cfg_cursor_agent_model="$(get_config_value "$_LOOP_COMMON_CONFIG" "cursor_agent_model" 2>/dev/null || true)"
+    if [[ -n "$_cfg_cursor_agent_model" && ! "$_cfg_cursor_agent_model" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+        echo "Warning: Invalid cursor_agent_model in merged config: $_cfg_cursor_agent_model" >&2
+        echo "  Ignoring configured cursor_agent_model; using caller preset or default" >&2
+        _cfg_cursor_agent_model=""
+    fi
+    DEFAULT_CURSOR_AGENT_MODEL="${DEFAULT_CURSOR_AGENT_MODEL:-${_cfg_cursor_agent_model:-}}"
+
+    _cfg_cursor_agent_mode="$(get_config_value "$_LOOP_COMMON_CONFIG" "cursor_agent_mode" 2>/dev/null || true)"
+    if [[ -n "$_cfg_cursor_agent_mode" && "$_cfg_cursor_agent_mode" != "ask" && "$_cfg_cursor_agent_mode" != "plan" ]]; then
+        echo "Warning: Invalid cursor_agent_mode in merged config: $_cfg_cursor_agent_mode" >&2
+        echo "  Must be one of: ask, plan" >&2
+        echo "  Ignoring configured cursor_agent_mode; using caller preset or default" >&2
+        _cfg_cursor_agent_mode=""
+    fi
+    DEFAULT_CURSOR_AGENT_MODE="${DEFAULT_CURSOR_AGENT_MODE:-${_cfg_cursor_agent_mode:-ask}}"
 else
     _LOOP_COMMON_CONFIG=""
     DEFAULT_BITLESSON_MODEL="${DEFAULT_BITLESSON_MODEL:-haiku}"
     DEFAULT_CODEX_MODEL="${DEFAULT_CODEX_MODEL:-gpt-5.4}"
     DEFAULT_CODEX_EFFORT="${DEFAULT_CODEX_EFFORT:-high}"
     DEFAULT_AGENT_TEAMS="${DEFAULT_AGENT_TEAMS:-false}"
+    DEFAULT_RLCR_REVIEWER="${DEFAULT_RLCR_REVIEWER:-codex}"
+    DEFAULT_CURSOR_AGENT_MODEL="${DEFAULT_CURSOR_AGENT_MODEL:-}"
+    DEFAULT_CURSOR_AGENT_MODE="${DEFAULT_CURSOR_AGENT_MODE:-ask}"
 fi
 
-unset _cfg_codex_model _cfg_codex_effort _cfg_agent_teams
+unset _cfg_codex_model _cfg_codex_effort _cfg_agent_teams _cfg_rlcr_reviewer _cfg_cursor_agent_model _cfg_cursor_agent_mode
 
 unset _LOOP_COMMON_HAS_JQ _LOOP_COMMON_PROJECT_ROOT _LOOP_COMMON_CONFIG
 

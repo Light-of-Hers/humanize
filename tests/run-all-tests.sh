@@ -97,6 +97,7 @@ TEST_SUITES=(
     "test-bitlesson-select-routing.sh"
     # Provider routing tests
     "test-model-router.sh"
+    "test-cursor-agent-reviewer.sh"
     # Skill monitor tests
     "test-skill-monitor.sh"
     # Robustness tests

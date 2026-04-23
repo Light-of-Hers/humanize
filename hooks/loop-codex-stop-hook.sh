@@ -141,6 +141,23 @@ CODEX_TIMEOUT="${STATE_CODEX_TIMEOUT:-${CODEX_TIMEOUT:-$DEFAULT_CODEX_TIMEOUT}}"
 ASK_CODEX_QUESTION="${STATE_ASK_CODEX_QUESTION:-false}"
 AGENT_TEAMS="${STATE_AGENT_TEAMS:-false}"
 PRIVACY_MODE="${STATE_PRIVACY_MODE:-true}"
+
+# RLCR reviewer selection:
+# - codex (default): codex exec + codex review
+# - cursor-agent: Cursor Agent CLI (`agent`) in headless mode
+RLCR_REVIEWER="${HUMANIZE_RLCR_REVIEWER:-${DEFAULT_RLCR_REVIEWER:-codex}}"
+if [[ "$RLCR_REVIEWER" != "codex" && "$RLCR_REVIEWER" != "cursor-agent" ]]; then
+    echo "Warning: Invalid HUMANIZE_RLCR_REVIEWER: $RLCR_REVIEWER (falling back to codex)" >&2
+    RLCR_REVIEWER="codex"
+fi
+
+# Cursor Agent CLI configuration (only used when RLCR_REVIEWER=cursor-agent)
+CURSOR_AGENT_MODEL="${HUMANIZE_CURSOR_AGENT_MODEL:-${DEFAULT_CURSOR_AGENT_MODEL:-}}"
+CURSOR_AGENT_MODE="${HUMANIZE_CURSOR_AGENT_MODE:-${DEFAULT_CURSOR_AGENT_MODE:-ask}}"
+if [[ "$CURSOR_AGENT_MODE" != "ask" && "$CURSOR_AGENT_MODE" != "plan" ]]; then
+    echo "Warning: Invalid cursor agent mode '$CURSOR_AGENT_MODE' (falling back to ask)" >&2
+    CURSOR_AGENT_MODE="ask"
+fi
 BITLESSON_REQUIRED="false"
 if [[ -n "$RAW_BITLESSON_REQUIRED" ]]; then
     BITLESSON_REQUIRED=$(echo "$RAW_BITLESSON_REQUIRED" | sed 's/^bitlesson_required:[[:space:]]*//' | tr -d ' "')
@@ -1130,26 +1147,49 @@ fi
 # Initialize these before the REVIEW_STARTED guard so they are available in both
 # impl phase (codex exec) and review phase (codex review)
 
-# First, check if Codex CLI exists
-if ! command -v codex >/dev/null 2>&1; then
-    REASON="# Codex CLI Not Found
+# Check the configured reviewer CLI exists
+if [[ "$RLCR_REVIEWER" == "cursor-agent" ]]; then
+    if ! command -v agent >/dev/null 2>&1; then
+        REASON="# Cursor Agent CLI Not Found
 
-The 'codex' CLI is not installed or not in PATH.
-RLCR loop requires it to perform reviews.
+The 'agent' CLI was not found in PATH.
+RLCR loop requires it when \`rlcr_reviewer\` is set to \`cursor-agent\`.
 
 **To fix:**
-1. Install Codex CLI: https://github.com/openai/codex
+1. Install Cursor Agent CLI (provides the \`agent\` command)
 2. Retry the exit
 
-Or use \`/cancel-rlcr-loop\` to end the loop."
+Or set \`rlcr_reviewer\` back to \`codex\` in \`.humanize/config.json\`, or use \`/cancel-rlcr-loop\` to end the loop."
 
-    cat <<EOF
+        cat <<EOF
 {
     "decision": "block",
     "reason": $(echo "$REASON" | jq -Rs .)
 }
 EOF
-    exit 0
+        exit 0
+    fi
+else
+    if ! command -v codex >/dev/null 2>&1; then
+        REASON="# Codex CLI Not Found
+
+The 'codex' CLI is not installed or not in PATH.
+RLCR loop requires it when \`rlcr_reviewer\` is set to \`codex\`.
+
+**To fix:**
+1. Install Codex CLI: https://github.com/openai/codex
+2. Retry the exit
+
+Or set \`rlcr_reviewer\` to \`cursor-agent\` in \`.humanize/config.json\`, or use \`/cancel-rlcr-loop\` to end the loop."
+
+        cat <<EOF
+{
+    "decision": "block",
+    "reason": $(echo "$REASON" | jq -Rs .)
+}
+EOF
+        exit 0
+    fi
 fi
 
 # Debug log files go to XDG_CACHE_HOME/humanize/<project-path>/<timestamp>/ to avoid polluting project dir
@@ -1219,6 +1259,10 @@ run_codex_code_review() {
     if [[ -n "$BASE_COMMIT" ]]; then
         review_base_type="commit"
     fi
+    local provider_label="codex"
+    if [[ "$RLCR_REVIEWER" == "cursor-agent" ]]; then
+        provider_label="cursor-agent"
+    fi
 
     CODEX_REVIEW_CMD_FILE="$CACHE_DIR/round-${round}-codex-review.cmd"
     CODEX_REVIEW_LOG_FILE="$CACHE_DIR/round-${round}-codex-review.log"
@@ -1228,7 +1272,7 @@ run_codex_code_review() {
     local prompt_fallback="# Code Review Phase - Round ${round}
 
 This file documents the code review invocation for audit purposes.
-Provider: codex
+Provider: ${provider_label}
 
 ## Review Configuration
 - Base Branch: ${BASE_BRANCH}
@@ -1246,6 +1290,100 @@ Provider: codex
         "TIMESTAMP=$timestamp" > "$prompt_file"
 
     echo "Code review prompt (audit) saved to: $prompt_file" >&2
+
+    if [[ "$RLCR_REVIEWER" == "cursor-agent" ]]; then
+        local diff_file="$LOOP_DIR/round-${round}-code-review.diff"
+        local agent_prompt_file="$LOOP_DIR/round-${round}-code-review-agent-prompt.md"
+
+        # Generate a patch-style diff for the agent to review.
+        # Use `...` to compare from merge-base (works for both branch refs and SHAs).
+        if ! (cd "$PROJECT_ROOT" && run_with_timeout "$GIT_TIMEOUT" git diff "$review_base"...HEAD) > "$diff_file" 2>/dev/null; then
+            CODEX_REVIEW_EXIT_CODE=1
+            printf '%s\n' "Error: git diff failed for review base: $review_base" > "$CODEX_REVIEW_LOG_FILE"
+            return "$CODEX_REVIEW_EXIT_CODE"
+        fi
+
+        local agent_args=("-p" "--output-format" "json" "--mode" "$CURSOR_AGENT_MODE" "--trust" "--workspace" "$PROJECT_ROOT")
+        if [[ -n "$CURSOR_AGENT_MODEL" ]]; then
+            agent_args+=("--model" "$CURSOR_AGENT_MODEL")
+        fi
+
+        local agent_prompt="You are a code reviewer.
+
+Review the changes in this patch file:
+- $diff_file
+
+Context:
+- Base branch: $BASE_BRANCH
+- Base commit: ${BASE_COMMIT:-N/A}
+- Review base (${review_base_type}): $review_base
+- Project root: $PROJECT_ROOT
+
+Instructions:
+- Read the patch file and identify issues.
+- If there are issues, output each issue as a bullet where the severity marker appears within the first 10 characters of the line, like:
+  - [P0] <title> - <file>:<line-range>\\n  <details>
+- Use severities [P0]..[P9]. Use [P0] for correctness/security/data-loss issues.
+- Put ALL issue bullets near the end of your output (so they are easy to detect).
+- If there are no issues, say so plainly and do NOT include any [P0-9] markers.
+- Do NOT write any files or run commands."
+
+        printf '%s\n' "$agent_prompt" > "$agent_prompt_file"
+
+        {
+            echo "# Code review invocation debug info"
+            echo "# Provider: cursor-agent"
+            echo "# Timestamp: $timestamp"
+            echo "# Working directory: $PROJECT_ROOT"
+            echo "# Base branch: $BASE_BRANCH"
+            echo "# Base commit: ${BASE_COMMIT:-N/A}"
+            echo "# Review base ($review_base_type): $review_base"
+            echo "# Timeout: $CODEX_TIMEOUT seconds"
+            echo "# Mode: $CURSOR_AGENT_MODE"
+            echo "# Model: ${CURSOR_AGENT_MODEL:-<default>}"
+            echo "# Diff file: $diff_file"
+            echo "# Agent prompt file: $agent_prompt_file"
+            echo ""
+            echo "agent ${agent_args[*]} \"<prompt>\""
+        } > "$CODEX_REVIEW_CMD_FILE"
+
+        echo "Code review command saved to: $CODEX_REVIEW_CMD_FILE" >&2
+        echo "Running Cursor Agent code review with timeout ${CODEX_TIMEOUT}s in $PROJECT_ROOT (base: $review_base)..." >&2
+
+        local json_file="$CODEX_REVIEW_LOG_FILE.json"
+        local err_file="$CODEX_REVIEW_LOG_FILE.stderr"
+
+        CODEX_REVIEW_EXIT_CODE=0
+        run_with_timeout "$CODEX_TIMEOUT" agent "${agent_args[@]}" "$agent_prompt" \
+            > "$json_file" 2> "$err_file" || CODEX_REVIEW_EXIT_CODE=$?
+
+        if [[ "$CODEX_REVIEW_EXIT_CODE" -ne 0 ]]; then
+            {
+                echo "Cursor Agent code review failed (exit $CODEX_REVIEW_EXIT_CODE)."
+                echo ""
+                echo "stderr (last 50 lines):"
+                tail -50 "$err_file" 2>/dev/null || true
+            } > "$CODEX_REVIEW_LOG_FILE"
+            echo "Code review exit code: $CODEX_REVIEW_EXIT_CODE" >&2
+            echo "Code review log saved to: $CODEX_REVIEW_LOG_FILE" >&2
+            return "$CODEX_REVIEW_EXIT_CODE"
+        fi
+
+        # Extract plain-text result for downstream [P0-9] detection.
+        local plain_out=""
+        plain_out=$(jq -r '.result // empty' "$json_file" 2>/dev/null || echo "")
+        if [[ -z "$plain_out" ]]; then
+            CODEX_REVIEW_EXIT_CODE=1
+            printf '%s\n' "Error: Cursor Agent produced no result output." > "$CODEX_REVIEW_LOG_FILE"
+            return "$CODEX_REVIEW_EXIT_CODE"
+        fi
+
+        printf '%s\n' "$plain_out" > "$CODEX_REVIEW_LOG_FILE"
+
+        echo "Code review exit code: $CODEX_REVIEW_EXIT_CODE" >&2
+        echo "Code review log saved to: $CODEX_REVIEW_LOG_FILE" >&2
+        return "$CODEX_REVIEW_EXIT_CODE"
+    fi
 
     {
         echo "# Code review invocation debug info"
@@ -1289,7 +1427,11 @@ run_and_handle_code_review() {
     local round="$1"
     local success_msg="$2"
 
-    echo "Running codex review against base branch: $BASE_BRANCH..." >&2
+    if [[ "$RLCR_REVIEWER" == "cursor-agent" ]]; then
+        echo "Running code review via Cursor Agent against base branch: $BASE_BRANCH..." >&2
+    else
+        echo "Running codex review against base branch: $BASE_BRANCH..." >&2
+    fi
 
     # Run codex review using helper function
     # IMPORTANT: Review failure is a blocking error - do NOT skip to finalize
@@ -1664,40 +1806,88 @@ Stderr (last 50 lines):
 # Skip the summary review when in review phase - review phase uses codex review instead
 
 if [[ "$REVIEW_STARTED" == "true" ]]; then
-    echo "In review phase - skipping codex exec summary review, will run codex review instead..." >&2
+    echo "In review phase - skipping summary review, will run code review instead..." >&2
     # Jump directly to Review Phase section below (after the COMPLETE/STOP handling)
 else
 
-echo "Running summary review for round $CURRENT_ROUND via codex..." >&2
+if [[ "$RLCR_REVIEWER" == "cursor-agent" ]]; then
+    echo "Running summary review for round $CURRENT_ROUND via Cursor Agent..." >&2
+else
+    echo "Running summary review for round $CURRENT_ROUND via codex..." >&2
+fi
 
 CODEX_CMD_FILE="$CACHE_DIR/round-${CURRENT_ROUND}-codex-run.cmd"
 CODEX_STDOUT_FILE="$CACHE_DIR/round-${CURRENT_ROUND}-codex-run.out"
 CODEX_STDERR_FILE="$CACHE_DIR/round-${CURRENT_ROUND}-codex-run.log"
 
-# Save the command for debugging
-CODEX_PROMPT_CONTENT=$(cat "$REVIEW_PROMPT_FILE")
-{
-    echo "# Codex invocation debug info"
-    echo "# Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    echo "# Working directory: $PROJECT_ROOT"
-    echo "# Timeout: $CODEX_TIMEOUT seconds"
-    echo ""
-    echo "codex exec ${CODEX_DISABLE_HOOKS_ARGS[*]} ${CODEX_EXEC_ARGS[*]} \"<prompt>\""
-    echo ""
-    echo "# Prompt content:"
-    echo "$CODEX_PROMPT_CONTENT"
-} > "$CODEX_CMD_FILE"
-
-echo "Codex command saved to: $CODEX_CMD_FILE" >&2
-echo "Running summary review with timeout ${CODEX_TIMEOUT}s..." >&2
-
 CODEX_EXIT_CODE=0
-printf '%s' "$CODEX_PROMPT_CONTENT" | run_with_timeout "$CODEX_TIMEOUT" codex exec "${CODEX_DISABLE_HOOKS_ARGS[@]}" "${CODEX_EXEC_ARGS[@]}" - \
-    > "$CODEX_STDOUT_FILE" 2> "$CODEX_STDERR_FILE" || CODEX_EXIT_CODE=$?
+if [[ "$RLCR_REVIEWER" == "cursor-agent" ]]; then
+    AGENT_ARGS=("-p" "--output-format" "json" "--mode" "$CURSOR_AGENT_MODE" "--trust" "--workspace" "$PROJECT_ROOT")
+    if [[ -n "$CURSOR_AGENT_MODEL" ]]; then
+        AGENT_ARGS+=("--model" "$CURSOR_AGENT_MODEL")
+    fi
 
-echo "Codex exit code: $CODEX_EXIT_CODE" >&2
-echo "Codex stdout saved to: $CODEX_STDOUT_FILE" >&2
-echo "Codex stderr saved to: $CODEX_STDERR_FILE" >&2
+    AGENT_PROMPT="Read the file: $REVIEW_PROMPT_FILE
+
+Follow its instructions, but do NOT write any files.
+Output ONLY your review content, and ensure the last non-empty line is exactly either COMPLETE or STOP."
+
+    {
+        echo "# Cursor Agent invocation debug info"
+        echo "# Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "# Working directory: $PROJECT_ROOT"
+        echo "# Timeout: $CODEX_TIMEOUT seconds"
+        echo "# Mode: $CURSOR_AGENT_MODE"
+        echo "# Model: ${CURSOR_AGENT_MODEL:-<default>}"
+        echo ""
+        echo "agent ${AGENT_ARGS[*]} \"<prompt>\""
+        echo ""
+        echo "# Prompt:"
+        echo "$AGENT_PROMPT"
+    } > "$CODEX_CMD_FILE"
+
+    echo "Cursor Agent command saved to: $CODEX_CMD_FILE" >&2
+    echo "Running summary review with timeout ${CODEX_TIMEOUT}s..." >&2
+
+    run_with_timeout "$CODEX_TIMEOUT" agent "${AGENT_ARGS[@]}" "$AGENT_PROMPT" \
+        > "$CODEX_STDOUT_FILE" 2> "$CODEX_STDERR_FILE" || CODEX_EXIT_CODE=$?
+
+    echo "Cursor Agent exit code: $CODEX_EXIT_CODE" >&2
+    echo "Cursor Agent stdout saved to: $CODEX_STDOUT_FILE" >&2
+    echo "Cursor Agent stderr saved to: $CODEX_STDERR_FILE" >&2
+
+    # Cursor Agent prints JSON; extract the plain-text review and write it to the expected file.
+    if [[ "$CODEX_EXIT_CODE" -eq 0 ]]; then
+        AGENT_RESULT_CONTENT=$(jq -r '.result // empty' "$CODEX_STDOUT_FILE" 2>/dev/null || echo "")
+        if [[ -n "$AGENT_RESULT_CONTENT" ]]; then
+            printf '%s\n' "$AGENT_RESULT_CONTENT" > "$REVIEW_RESULT_FILE"
+        fi
+    fi
+else
+    # Save the command for debugging
+    CODEX_PROMPT_CONTENT=$(cat "$REVIEW_PROMPT_FILE")
+    {
+        echo "# Codex invocation debug info"
+        echo "# Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "# Working directory: $PROJECT_ROOT"
+        echo "# Timeout: $CODEX_TIMEOUT seconds"
+        echo ""
+        echo "codex exec ${CODEX_EXEC_ARGS[*]} \"<prompt>\""
+        echo ""
+        echo "# Prompt content:"
+        echo "$CODEX_PROMPT_CONTENT"
+    } > "$CODEX_CMD_FILE"
+
+    echo "Codex command saved to: $CODEX_CMD_FILE" >&2
+    echo "Running summary review with timeout ${CODEX_TIMEOUT}s..." >&2
+
+    printf '%s' "$CODEX_PROMPT_CONTENT" | run_with_timeout "$CODEX_TIMEOUT" codex exec "${CODEX_EXEC_ARGS[@]}" - \
+        > "$CODEX_STDOUT_FILE" 2> "$CODEX_STDERR_FILE" || CODEX_EXIT_CODE=$?
+
+    echo "Codex exit code: $CODEX_EXIT_CODE" >&2
+    echo "Codex stdout saved to: $CODEX_STDOUT_FILE" >&2
+    echo "Codex stderr saved to: $CODEX_STDERR_FILE" >&2
+fi
 
 # ========================================
 # Check Codex Execution Result
@@ -1708,8 +1898,12 @@ echo "Codex stderr saved to: $CODEX_STDERR_FILE" >&2
 codex_failure_exit() {
     local error_type="$1"
     local details="$2"
+    local reviewer_label="Codex"
+    if [[ "$RLCR_REVIEWER" == "cursor-agent" ]]; then
+        reviewer_label="Cursor Agent"
+    fi
 
-    REASON="# Codex Review Failed
+    REASON="# ${reviewer_label} Review Failed
 
 **Error Type:** $error_type
 
@@ -1739,7 +1933,7 @@ if [[ "$CODEX_EXIT_CODE" -ne 0 ]]; then
     fi
 
     codex_failure_exit "Non-zero exit code ($CODEX_EXIT_CODE)" \
-"Codex exited with code $CODEX_EXIT_CODE.
+"Review CLI exited with code $CODEX_EXIT_CODE.
 This may indicate:
   - Invalid arguments or configuration
   - Authentication failure
@@ -1750,20 +1944,39 @@ Stderr output (last 30 lines):
 $STDERR_CONTENT"
 fi
 
-# Check if Codex created the review result file (it should write to workspace)
-# If not, check if it wrote to stdout
+# Check if the reviewer created the review result file.
+# - codex: should write the file directly (or sometimes to stdout)
+# - cursor-agent: prints JSON to stdout; we extract `.result` and write the file
 if [[ ! -f "$REVIEW_RESULT_FILE" ]]; then
-    # Codex might have written output to stdout instead
-    if [[ -s "$CODEX_STDOUT_FILE" ]]; then
-        echo "Codex output found in stdout, copying to review result file..." >&2
-        if ! cp "$CODEX_STDOUT_FILE" "$REVIEW_RESULT_FILE" 2>/dev/null; then
-            codex_failure_exit "Failed to copy stdout to review result file" \
+    if [[ "$RLCR_REVIEWER" == "cursor-agent" ]]; then
+        if [[ -s "$CODEX_STDOUT_FILE" ]]; then
+            echo "Cursor Agent output found in stdout, extracting to review result file..." >&2
+            AGENT_RESULT_CONTENT=$(jq -r '.result // empty' "$CODEX_STDOUT_FILE" 2>/dev/null || echo "")
+            if [[ -n "$AGENT_RESULT_CONTENT" ]]; then
+                if ! printf '%s\n' "$AGENT_RESULT_CONTENT" > "$REVIEW_RESULT_FILE" 2>/dev/null; then
+                    codex_failure_exit "Failed to write extracted agent result to review file" \
+"Cursor Agent produced output but writing the extracted result failed.
+Source (raw JSON): $CODEX_STDOUT_FILE
+Target: $REVIEW_RESULT_FILE
+
+This may indicate permission issues or disk space problems.
+Check if the loop directory is writable."
+                fi
+            fi
+        fi
+    else
+        # Codex might have written output to stdout instead
+        if [[ -s "$CODEX_STDOUT_FILE" ]]; then
+            echo "Codex output found in stdout, copying to review result file..." >&2
+            if ! cp "$CODEX_STDOUT_FILE" "$REVIEW_RESULT_FILE" 2>/dev/null; then
+                codex_failure_exit "Failed to copy stdout to review result file" \
 "Codex wrote output to stdout but copying to review file failed.
 Source: $CODEX_STDOUT_FILE
 Target: $REVIEW_RESULT_FILE
 
 This may indicate permission issues or disk space problems.
 Check if the loop directory is writable."
+            fi
         fi
     fi
 fi

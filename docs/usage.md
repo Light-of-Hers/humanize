@@ -265,6 +265,9 @@ Current built-in keys:
 
 | Key | Default | Description |
 |-----|---------|-------------|
+| `rlcr_reviewer` | `codex` | RLCR loop reviewer provider: `codex` or `cursor-agent` |
+| `cursor_agent_model` | `""` | Optional model for Cursor Agent CLI when `rlcr_reviewer` is `cursor-agent` |
+| `cursor_agent_mode` | `ask` | Cursor Agent CLI mode (`ask` or `plan`) when `rlcr_reviewer` is `cursor-agent` |
 | `codex_model` | `gpt-5.4` | Shared default model for Codex-backed review and analysis |
 | `codex_effort` | `high` | Shared default reasoning effort (`xhigh`, `high`, `medium`, `low`) |
 | `bitlesson_model` | `haiku` | Model used by the BitLesson selector agent |
@@ -272,6 +275,27 @@ Current built-in keys:
 | `agent_teams` | `false` | Project-level default for agent teams workflow |
 | `alternative_plan_language` | `""` | Optional translated plan variant language; supported values include `Chinese`, `Korean`, `Japanese`, `Spanish`, `French`, `German`, `Portuguese`, `Russian`, `Arabic`, or ISO codes like `zh` |
 | `gen_plan_mode` | `discussion` | Default plan-generation mode |
+
+### RLCR Reviewer Configuration (Optional)
+
+By default, RLCR uses Codex (`codex exec` + `codex review`). You can switch RLCR reviews to Cursor Agent CLI (`agent`) instead:
+
+```json
+{
+  "rlcr_reviewer": "cursor-agent",
+  "cursor_agent_mode": "ask",
+  "cursor_agent_model": ""
+}
+```
+
+Requirements:
+- Cursor Agent CLI is installed (the `agent` command is available in `PATH`)
+- You are logged in (`agent status`)
+
+Environment variable overrides:
+- `HUMANIZE_RLCR_REVIEWER` (`codex` or `cursor-agent`)
+- `HUMANIZE_CURSOR_AGENT_MODE` (`ask` or `plan`)
+- `HUMANIZE_CURSOR_AGENT_MODEL` (optional)
 
 ### Codex Model Configuration
 

@@ -339,8 +339,16 @@ PROJECT_ROOT="$(resolve_project_root)" || {
 
 MISSING_DEPS=()
 
-if ! command -v codex &>/dev/null; then
-    MISSING_DEPS+=("codex  - Install: https://github.com/openai/codex")
+# Reviewer dependency: Codex by default, or Cursor Agent CLI when configured.
+RLCR_REVIEWER="${HUMANIZE_RLCR_REVIEWER:-${DEFAULT_RLCR_REVIEWER:-codex}}"
+if [[ "$RLCR_REVIEWER" == "cursor-agent" ]]; then
+    if ! command -v agent &>/dev/null; then
+        MISSING_DEPS+=("agent  - Install Cursor Agent CLI")
+    fi
+else
+    if ! command -v codex &>/dev/null; then
+        MISSING_DEPS+=("codex  - Install: https://github.com/openai/codex")
+    fi
 fi
 
 if ! command -v jq &>/dev/null; then
