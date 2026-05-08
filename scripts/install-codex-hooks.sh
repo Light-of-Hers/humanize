@@ -74,11 +74,11 @@ HOOKS_FILE="$CODEX_CONFIG_DIR/hooks.json"
 
 require_codex_hooks_support() {
     if ! command -v codex >/dev/null 2>&1; then
-        die "Codex CLI with native hooks support is required. Install Codex 0.114.0+ first."
+        die "Codex CLI with native hooks support is required. Install a Codex CLI build with hooks support first."
     fi
 
-    if ! codex features list 2>/dev/null | grep -qE '^codex_hooks[[:space:]]'; then
-        die "Installed Codex CLI does not expose the codex_hooks feature. Humanize Codex install requires Codex 0.114.0+."
+    if ! codex features list 2>/dev/null | grep -qE '^(codex_hooks|hooks)[[:space:]]'; then
+        die "Installed Codex CLI does not expose the hooks/codex_hooks feature. Humanize Codex install requires a Codex CLI build with native hooks support."
     fi
 }
 
@@ -174,13 +174,20 @@ PY
 
 enable_feature() {
     local config_dir="$1"
+    local feature_name
 
     [[ "$ENABLE_FEATURE" == "true" ]] || return 0
 
-    if CODEX_HOME="$config_dir" codex features enable codex_hooks >/dev/null 2>&1; then
-        log "enabled codex_hooks feature in $config_dir/config.toml"
+    if codex features list 2>/dev/null | grep -qE '^hooks[[:space:]]'; then
+        feature_name="hooks"
     else
-        die "failed to enable codex_hooks feature automatically in $config_dir/config.toml"
+        feature_name="codex_hooks"
+    fi
+
+    if CODEX_HOME="$config_dir" codex features enable "$feature_name" >/dev/null 2>&1; then
+        log "enabled $feature_name feature in $config_dir/config.toml"
+    else
+        die "failed to enable $feature_name feature automatically in $config_dir/config.toml"
     fi
 }
 
@@ -193,7 +200,7 @@ require_codex_hooks_support
 if [[ "$DRY_RUN" == "true" ]]; then
     log "DRY-RUN merge $HOOKS_TEMPLATE -> $HOOKS_FILE"
     if [[ "$ENABLE_FEATURE" == "true" ]]; then
-        log "DRY-RUN enable codex_hooks feature in $CODEX_CONFIG_DIR/config.toml"
+        log "DRY-RUN enable hooks feature in $CODEX_CONFIG_DIR/config.toml"
     fi
     exit 0
 fi
